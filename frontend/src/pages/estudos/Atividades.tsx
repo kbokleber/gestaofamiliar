@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
 import { ClipboardList, Plus, Pencil, Trash2, Search, ImagePlus, Eye, FileText, X, Megaphone, Presentation, Download } from 'lucide-react'
 import api from '../../lib/api'
 import FileViewerModal, { type ArquivoVisualizado } from '../../components/FileViewerModal'
@@ -38,6 +39,17 @@ interface Anexo {
   name: string
   type: string
   size: number
+}
+
+interface RemocaoAnexo {
+  atividadeId: number
+  indice: number
+  anexo: Anexo
+}
+
+async function excluirAnexo(atividadeId: number, indice: number): Promise<Atividade> {
+  const { data } = await api.delete<Atividade>(`/estudos/atividades/${atividadeId}/anexos/${indice}`)
+  return { ...data, anexos: data.anexos ?? [] }
 }
 
 const TIPO_PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
@@ -351,10 +363,12 @@ function GaleriaAnexos({
   atividade,
   isAdmin,
   onChange,
+  onPedirRemocao,
 }: {
   atividade: Atividade
   isAdmin: boolean
   onChange: (atividade: Atividade) => void
+  onPedirRemocao?: (alvo: RemocaoAnexo) => void
 }) {
   const [enviando, setEnviando] = useState(false)
   const [erro, setErro] = useState('')
@@ -385,11 +399,14 @@ function GaleriaAnexos({
     }
   }
 
-  const remover = async (indice: number) => {
+  const remover = async (indice: number, anexo: Anexo) => {
     setErro('')
+    if (onPedirRemocao) {
+      onPedirRemocao({ atividadeId: atividade.id, indice, anexo })
+      return
+    }
     try {
-      const resposta = await api.delete<Atividade>(`/estudos/atividades/${atividade.id}/anexos/${indice}`)
-      onChange({ ...resposta.data, anexos: resposta.data.anexos ?? [] })
+      onChange(await excluirAnexo(atividade.id, indice))
     } catch (error: any) {
       setErro(error.response?.data?.detail || 'Não foi possível excluir o anexo.')
     }
@@ -494,7 +511,8 @@ function GaleriaAnexos({
                   {podeGerirAnexos && (
                     <button
                       type="button"
-                      onClick={() => remover(indice)}
+                      onClick={() => remover(indice, anexo)}
+                      disabled={!!onPedirRemocao && enviando}
                       className="flex min-h-12 items-center justify-center gap-2 border-l border-gray-100 text-base text-red-700 active:bg-red-50"
                     >
                       <Trash2 className="h-5 w-5" />
@@ -619,6 +637,7 @@ export default function Atividades({ modo = 'atividade' }: { modo?: 'atividade' 
   const [anexosForm, setAnexosForm] = useState<File[]>([])
   const [erro, setErro] = useState('')
   const [excluindo, setExcluindo] = useState<Atividade | null>(null)
+  const [anexoParaRemover, setAnexoParaRemover] = useState<RemocaoAnexo | null>(null)
   const [confirmarConclusao, setConfirmarConclusao] = useState(false)
   const [confirmarReabertura, setConfirmarReabertura] = useState(false)
   const [busca, setBusca] = useState('')
@@ -952,6 +971,31 @@ export default function Atividades({ modo = 'atividade' }: { modo?: 'atividade' 
     queryClient.setQueryData(['atividade', atividade.id], atividade)
   }
 
+  const removerAnexo = useMutation({
+    mutationFn: async ({ atividadeId, indice, anexo }: RemocaoAnexo) => {
+      const atividadeAtual = queryClient.getQueryData<Atividade>(['atividade', atividadeId]) ?? atividadeAberta
+      const atual = atividadeAtual?.anexos?.[indice]
+      if (atividadeAtual?.id !== atividadeId || !atual
+        || atual.name !== anexo.name || atual.type !== anexo.type || atual.size !== anexo.size) {
+        throw new Error('Os anexos da atividade mudaram. Feche este aviso e selecione o anexo novamente.')
+      }
+      return excluirAnexo(atividadeId, indice)
+    },
+    onSuccess: (atividade) => {
+      atualizarAnexos(atividade)
+      setAnexoParaRemover(null)
+    },
+  })
+
+  const pedirRemocaoAnexo = (alvo: RemocaoAnexo) => {
+    removerAnexo.reset()
+    setAnexoParaRemover(alvo)
+  }
+
+  const falhaRemocao = removerAnexo.error
+  const detalheRemocao = isAxiosError(falhaRemocao) ? falhaRemocao.response?.data?.detail : falhaRemocao?.message
+  const mensagemFalhaRemocao = typeof detalheRemocao === 'string' ? detalheRemocao : 'Não foi possível excluir o anexo.'
+
   const campo = 'mt-1 w-full rounded-xl border border-gray-300 px-3 py-3 text-base'
 
   return (
@@ -1156,7 +1200,7 @@ export default function Atividades({ modo = 'atividade' }: { modo?: 'atividade' 
         </button>
       )}
 
-      <Modal isOpen={!!selecionada && !confirmarConclusao && !confirmarReabertura} onClose={() => setSelecionada(null)} title={atividadeAberta && ehComunicado(atividadeAberta) ? 'Comunicado' : 'Atividade'}>
+      <Modal isOpen={!!selecionada && !confirmarConclusao && !confirmarReabertura && !anexoParaRemover} onClose={() => setSelecionada(null)} title={atividadeAberta && ehComunicado(atividadeAberta) ? 'Comunicado' : 'Atividade'}>
         {atividadeAberta && (
           <div className="space-y-4 text-left">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -1197,7 +1241,12 @@ export default function Atividades({ modo = 'atividade' }: { modo?: 'atividade' 
               )}
             </div>
             <p className="whitespace-pre-wrap text-base leading-relaxed text-gray-800">{atividadeAberta.descricao || 'Sem descrição.'}</p>
-            <GaleriaAnexos atividade={atividadeAberta} isAdmin={isAdmin} onChange={atualizarAnexos} />
+            <GaleriaAnexos
+              atividade={atividadeAberta}
+              isAdmin={isAdmin}
+              onChange={atualizarAnexos}
+              onPedirRemocao={telaComunicado ? undefined : pedirRemocaoAnexo}
+            />
             {podeMarcarLido && ehComunicado(atividadeAberta) && (
               <Button
                 variant={atividadeAberta.lido ? 'outline' : 'primary'}
@@ -1221,6 +1270,22 @@ export default function Atividades({ modo = 'atividade' }: { modo?: 'atividade' 
           </div>
         )}
       </Modal>
+
+      <ConfirmDeleteModal
+        isOpen={!!anexoParaRemover}
+        onClose={() => { if (!removerAnexo.isPending) setAnexoParaRemover(null) }}
+        title="Remover anexo"
+        message={anexoParaRemover && (
+          <>
+            <span className="break-words">Remover o anexo “{anexoParaRemover.anexo.name}”?</span>
+            {falhaRemocao && <span role="alert" className="mt-2 block text-sm text-red-700">{mensagemFalhaRemocao}</span>}
+          </>
+        )}
+        warningText="Esta ação não pode ser desfeita."
+        confirmLabel="Remover"
+        onConfirm={() => { if (anexoParaRemover && !removerAnexo.isPending) removerAnexo.mutate(anexoParaRemover) }}
+        isLoading={removerAnexo.isPending}
+      />
 
       <Modal
         isOpen={confirmarConclusao && !!selecionada}
