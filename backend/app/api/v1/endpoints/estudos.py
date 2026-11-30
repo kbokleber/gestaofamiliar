@@ -11,6 +11,9 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePath
 from typing import List, Optional
+from xml.etree import ElementTree
+from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
+from zlib import error as ZlibError
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, Security, UploadFile, status
 from fastapi.responses import FileResponse
@@ -39,6 +42,7 @@ LIMITE_ARQUIVO_ENTRADA = 20 * 1024 * 1024
 LIMITE_COMPRIMIR = 5 * 1024 * 1024
 LADO_MAXIMO_IMAGEM = 1600
 LIMITE_ANEXOS = 10
+TIPO_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 TIPOS_ANEXO = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -330,6 +334,62 @@ def _anexo_valido(nome: str, conteudo: bytes, content_type: str) -> str:
     if tipo == "application/pdf" and not pdf:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="O arquivo não é um PDF válido.")
     return tipo
+
+
+class _XmlSemDtd(ElementTree.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        raise ElementTree.ParseError("DTD não permitido em anexos PowerPoint.")
+
+
+def _ler_xml_pptx(pacote: ZipFile, nome: str) -> ElementTree.Element:
+    # Só lemos os XMLs que identificam o formato, com limite de descompressão.
+    limite = 8 * 1024 * 1024
+    info = pacote.getinfo(nome)
+    if info.compress_type not in {ZIP_STORED, ZIP_DEFLATED} or info.file_size > limite:
+        raise ValueError("Método de compressão ou tamanho inválido para um XML do PowerPoint.")
+    with pacote.open(info) as parte:
+        dados = parte.read(limite + 1)
+    if len(dados) > limite:
+        raise ValueError("XML do PowerPoint excede o limite.")
+    return ElementTree.fromstring(dados, parser=ElementTree.XMLParser(target=_XmlSemDtd()))
+
+
+def _validar_pptx(conteudo: bytes) -> None:
+    ns_tipos = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+    ns_relacoes = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+    tipo_apresentacao = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+    parte_apresentacao = "ppt/presentation.xml"
+    try:
+        with ZipFile(io.BytesIO(conteudo)) as pacote:
+            tipos = _ler_xml_pptx(pacote, "[Content_Types].xml")
+            relacoes = _ler_xml_pptx(pacote, "_rels/.rels")
+            apresentacao = _ler_xml_pptx(pacote, parte_apresentacao)
+        if (
+            tipos.tag == f"{ns_tipos}Types"
+            and any(
+                item.get("PartName") == f"/{parte_apresentacao}"
+                and item.get("ContentType") == tipo_apresentacao
+                for item in tipos.findall(f"{ns_tipos}Override")
+            )
+            and relacoes.tag == f"{ns_relacoes}Relationships"
+            and any(
+                item.get("Target", "").lstrip("/") == parte_apresentacao
+                and item.get("Type") in {
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
+                    "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
+                }
+                and item.get("TargetMode", "Internal") == "Internal"
+                for item in relacoes.findall(f"{ns_relacoes}Relationship")
+            )
+            and apresentacao.tag in {
+                "{http://schemas.openxmlformats.org/presentationml/2006/main}presentation",
+                "{http://purl.oclc.org/ooxml/presentationml/main}presentation",
+            }
+        ):
+            return
+    except (BadZipFile, ElementTree.ParseError, LookupError, RuntimeError, ValueError, ZlibError, EOFError):
+        pass
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="O arquivo não é um PowerPoint (.pptx) válido.")
 
 
 def _ghostscript() -> Optional[str]:
@@ -669,7 +729,7 @@ async def adicionar_anexo(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_admin),
 ):
-    """Anexa uma imagem PNG, JPG ou um PDF. Somente administrador, via multipart no campo file.
+    """Anexa uma imagem PNG, JPG, PDF ou PowerPoint (.pptx). Somente administrador, via multipart no campo file.
 
     Comunicado da integração (criado_pelo_app=False): pode acrescentar anexos a
     qualquer momento (vários arquivos, um por chamada). Arquivo com o mesmo
@@ -678,14 +738,21 @@ async def adicionar_anexo(
     """
     atividade = _get_or_404(db, atividade_id)
     _mesma_familia(atividade, current_user)
-    conteudo = await file.read()
+    conteudo = await file.read(TAMANHO_MAXIMO + 1)
     if not conteudo:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="O arquivo está vazio.")
     if len(conteudo) > TAMANHO_MAXIMO:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="O arquivo passa de 25 MB.")
-    tipo = _anexo_valido(file.filename or "", conteudo, file.content_type or "")
-    conteudo = _reduzir_se_grande(conteudo, tipo)
-    tipo = _anexo_valido(file.filename or "", conteudo, tipo)
+    nome = file.filename or ""
+    if PurePath(nome).suffix.lower() == ".pptx":
+        _validar_pptx(conteudo)
+        tipo = TIPO_PPTX
+        nome_limpo = f"{_nome_arquivo(PurePath(nome).stem)[:145]}.pptx"
+    else:
+        tipo = _anexo_valido(nome, conteudo, file.content_type or "")
+        conteudo = _reduzir_se_grande(conteudo, tipo)
+        tipo = _anexo_valido(nome, conteudo, tipo)
+        nome_limpo = _nome_arquivo(nome)
     chave = hashlib.sha256(conteudo).hexdigest()
     resumo = list(_garantir_arquivos(atividade, db))
     anexos = _carregar_anexos(atividade)
@@ -696,7 +763,7 @@ async def adicionar_anexo(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Essa atividade já tem 10 anexos.")
     _gravar_cache(conteudo)
     meta = {
-        "name": _nome_arquivo(file.filename or "imagem"),
+        "name": nome_limpo,
         "type": tipo,
         "size": len(conteudo),
         "arquivo": chave,
@@ -733,11 +800,12 @@ async def baixar_anexo(
     caminho = PASTA_ANEXOS / str(item["arquivo"])
     if not caminho.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conteúdo do anexo não encontrado.")
+    tipo = str(item.get("type") or "application/octet-stream")
     return FileResponse(
         caminho,
-        media_type=str(item.get("type") or "application/octet-stream"),
+        media_type=tipo,
         filename=str(item.get("name") or "anexo"),
-        content_disposition_type="inline" if inline else "attachment",
+        content_disposition_type="inline" if inline and tipo != TIPO_PPTX else "attachment",
     )
 
 

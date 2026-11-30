@@ -5,6 +5,7 @@ import io
 import json
 import os
 from datetime import date, datetime, timedelta, timezone
+from zipfile import ZipFile
 
 import pytest
 from fastapi import FastAPI
@@ -348,3 +349,92 @@ def test_integracao_antiga_ainda_aceita_anexo(ambiente):
     )
     assert resposta.status_code == 200, resposta.text
     assert len(resposta.json()["anexos"]) == 1
+
+
+def _pptx_bytes(tamanho_midia=0, tipo_principal="presentation", xml=None):
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as pacote:
+        pacote.writestr("[Content_Types].xml", f"""\
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="bin" ContentType="application/octet-stream"/>
+  <Override PartName="/ppt/presentation.xml"
+    ContentType="application/vnd.openxmlformats-officedocument.presentationml.{tipo_principal}.main+xml"/>
+</Types>""")
+        pacote.writestr("_rels/.rels", """\
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Target="ppt/presentation.xml"
+    Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"/>
+</Relationships>""")
+        pacote.writestr("ppt/presentation.xml", xml or """\
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:notesSz cx="6858000" cy="9144000"/>
+</p:presentation>""")
+        if tamanho_midia:
+            pacote.writestr("ppt/media/teste.bin", bytes(tamanho_midia))
+    return buf.getvalue()
+
+
+@pytest.fixture()
+def rota_anexos_atividade(ambiente):
+    resposta = ambiente["cliente"].post(
+        "/api/v1/estudos/atividades",
+        json=_base_payload(tipo="atividade", disciplina="Matemática", prazo_entrega=f"{date.today()}T14:00:00"),
+    )
+    assert resposta.status_code == 201, resposta.text
+    return f'/api/v1/estudos/atividades/{resposta.json()["id"]}/anexos'
+
+
+def test_atividade_anexa_e_baixa_powerpoint_de_20_mb(ambiente, rota_anexos_atividade):
+    cliente = ambiente["cliente"]
+    rota = rota_anexos_atividade
+    pdf = cliente.post(rota, files={"file": ("cartao.pdf", PDF_MINIMO, "application/pdf")})
+    assert pdf.status_code == 200, pdf.text
+    pptx = _pptx_bytes(tamanho_midia=int(20.39 * 1024 ** 2))
+    nome = "Trigonometria_Prática_(4).pptx"
+    enviado = cliente.post(rota, files={"file": (nome, pptx, "application/octet-stream")})
+    assert enviado.status_code == 200, enviado.text
+    assert enviado.json()["anexos"] == [
+        *pdf.json()["anexos"],
+        {"name": nome, "type": estudos.TIPO_PPTX, "size": len(pptx)},
+    ]
+
+    headers = {"X-API-Token": "token-integracao"}
+    baixado = cliente.get(f"{rota}/1/download?inline=1", headers=headers)
+    assert baixado.status_code == 200
+    assert baixado.headers["content-type"] == estudos.TIPO_PPTX
+    assert baixado.headers["content-disposition"].startswith("attachment;")
+    assert "Trigonometria_Pr%C3%A1tica_" in baixado.headers["content-disposition"]
+    assert baixado.content == pptx
+    pdf_aberto = cliente.get(f"{rota}/0/download?inline=1", headers=headers)
+    assert pdf_aberto.headers["content-disposition"].startswith("inline;")
+    assert pdf_aberto.content == PDF_MINIMO
+
+
+@pytest.mark.parametrize(
+    "caso", ["pdf-renomeado", "zip-generico", "tipo-incorreto", "xml-invalido", "xml-com-dtd", "acima-do-limite"],
+)
+def test_atividade_rejeita_powerpoint_invalido(ambiente, rota_anexos_atividade, caso):
+    if caso == "zip-generico":
+        buf = io.BytesIO()
+        with ZipFile(buf, "w") as pacote:
+            pacote.writestr("arquivo.txt", "ZIP comum")
+        conteudo = buf.getvalue()
+    elif caso == "pdf-renomeado":
+        conteudo = PDF_MINIMO
+    elif caso == "tipo-incorreto":
+        conteudo = _pptx_bytes(tipo_principal="slideshow")
+    elif caso == "xml-invalido":
+        conteudo = _pptx_bytes(xml="<p:presentation>")
+    elif caso == "xml-com-dtd":
+        conteudo = _pptx_bytes(xml='<!DOCTYPE presentation><presentation xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"/>')
+    else:
+        conteudo = _pptx_bytes(tamanho_midia=25 * 1024 ** 2)
+
+    resposta = ambiente["cliente"].post(
+        rota_anexos_atividade,
+        files={"file": ("arquivo.pptx", conteudo, estudos.TIPO_PPTX)},
+    )
+    assert resposta.status_code == 400
+    esperado = "passa de 25 MB" if caso == "acima-do-limite" else "não é um PowerPoint"
+    assert esperado in resposta.json()["detail"]

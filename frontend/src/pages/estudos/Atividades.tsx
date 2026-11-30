@@ -2,13 +2,14 @@ import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ClipboardList, Plus, Pencil, Trash2, Search, ImagePlus, Eye, FileText, X, Megaphone } from 'lucide-react'
+import { ClipboardList, Plus, Pencil, Trash2, Search, ImagePlus, Eye, FileText, X, Megaphone, Presentation, Download } from 'lucide-react'
 import api from '../../lib/api'
 import FileViewerModal, { type ArquivoVisualizado } from '../../components/FileViewerModal'
 import { useAuthStore } from '../../stores/authStore'
 import Button from '../../components/Button'
 import Modal from '../../components/Modal'
 import ConfirmDeleteModal from '../../components/ConfirmDeleteModal'
+import { baixarBlob } from '../../utils/baixarArquivo'
 import LembreteCelular from './LembreteCelular'
 import { formatarCadastro } from './formatarCadastro'
 
@@ -38,6 +39,8 @@ interface Anexo {
   type: string
   size: number
 }
+
+const TIPO_PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 
 interface AlunoOption {
   id: number
@@ -412,9 +415,13 @@ function GaleriaAnexos({
           { responseType: 'blob' },
         )
         const tipo = anexo.type || 'application/pdf'
-        setPdfAberto({ blob: new Blob([resposta.data], { type: tipo }), nome: anexo.name, tipo })
+        if (tipo === TIPO_PPTX) {
+          baixarBlob(resposta.data, anexo.name, tipo)
+        } else {
+          setPdfAberto({ blob: new Blob([resposta.data], { type: tipo }), nome: anexo.name, tipo })
+        }
       } catch (error: any) {
-        setErro(error.response?.data?.detail || 'Não foi possível abrir o PDF.')
+        setErro(error.response?.data?.detail || 'Não foi possível abrir o arquivo.')
       }
       return
     }
@@ -443,6 +450,9 @@ function GaleriaAnexos({
         <div className="space-y-3">
           {anexos.map((anexo, indice) => {
             const imagem = anexo.type.startsWith('image/')
+            const powerpoint = anexo.type === TIPO_PPTX
+            const IconeAcao = powerpoint ? Download : Eye
+            const textoAcao = imagem ? 'Ver em tela cheia' : powerpoint ? 'Baixar PowerPoint' : 'Abrir PDF'
             return (
               <article key={`${anexo.name}-${indice}`} className="overflow-hidden rounded-xl border border-gray-200 bg-white">
                 {imagem ? (
@@ -463,7 +473,9 @@ function GaleriaAnexos({
                   </button>
                 ) : (
                   <div className="flex items-center gap-3 px-4 py-4">
-                    <FileText className="h-6 w-6 shrink-0 text-red-600" />
+                    {powerpoint
+                      ? <Presentation className="h-6 w-6 shrink-0 text-orange-700" />
+                      : <FileText className="h-6 w-6 shrink-0 text-red-600" />}
                     <div className="min-w-0">
                       <p className="truncate text-base text-gray-800">{anexo.name}</p>
                       {anexo.size > 0 && <p className="text-sm text-gray-500">{formatarTamanho(anexo.size)}</p>}
@@ -476,8 +488,8 @@ function GaleriaAnexos({
                     onClick={() => visualizar(indice)}
                     className="flex min-h-12 items-center justify-center gap-2 text-base text-indigo-700 active:bg-indigo-50"
                   >
-                    <Eye className="h-5 w-5" />
-                    {imagem ? 'Ver em tela cheia' : 'Abrir PDF'}
+                    <IconeAcao className="h-5 w-5" />
+                    {textoAcao}
                   </button>
                   {podeGerirAnexos && (
                     <button
@@ -498,10 +510,10 @@ function GaleriaAnexos({
       {podeGerirAnexos && (
         <label className="flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 px-3 text-base text-gray-700">
           <ImagePlus className="h-5 w-5" />
-          {enviando ? 'Enviando...' : 'Adicionar imagem ou PDF'}
+          {enviando ? 'Enviando...' : 'Adicionar imagem, PDF ou PowerPoint'}
           <input
             type="file"
-            accept="image/png,image/jpeg,.png,.jpg,.jpeg,application/pdf,.pdf"
+            accept={`image/png,image/jpeg,.png,.jpg,.jpeg,application/pdf,.pdf,${TIPO_PPTX},.pptx`}
             className="hidden"
             disabled={enviando}
             onChange={(evento) => {
