@@ -36,7 +36,7 @@ from app.utils.installments import (
     find_duplicate_installment_entries,
     parse_installment_info,
 )
-from app.utils.recurrence_generation import resolve_months_to_process
+from app.utils.recurrence_generation import mes_para_gerar_no_resumo, resolve_months_to_process
 from app.utils.receipt_dates import resolve_receipt_date
 from app.utils.bank_category_suggest import suggest_category_for_bank_line
 from app.utils.import_category_rules import match_import_category_rule
@@ -1076,7 +1076,9 @@ async def get_finance_summary(
 
     # Opcional: Gerar recorrências automaticamente para o mês visualizado
     now_dt = datetime.now()
-    if f_ids:
+    # Sem month (resumo do ano todo) não há "mês visualizado": usa o mês atual se o ano for o atual; senão não gera.
+    mes_geracao = mes_para_gerar_no_resumo(month, year, now_dt.date())
+    if f_ids and mes_geracao:
         # Tentar gerar para cada família encontrada (simplificado)
         for fid in f_ids:
             try:
@@ -1086,16 +1088,16 @@ async def get_finance_summary(
                     FinanceRecurrence.is_active == True
                 )
                 recurrences = query_rec.all()
-                month_start = date(year, month, 1)
+                month_start = date(year, mes_geracao, 1)
                 
                 for rec in recurrences:
                     # Verificar se o mês visualizado está dentro da vigência da recorrência
-                    month_start = date(year, month, 1)
+                    month_start = date(year, mes_geracao, 1)
                     # Último dia do mês visualizado
-                    if month == 12:
+                    if mes_geracao == 12:
                         next_month_start = date(year + 1, 1, 1)
                     else:
-                        next_month_start = date(year, month + 1, 1)
+                        next_month_start = date(year, mes_geracao + 1, 1)
                     month_end = next_month_start - timedelta(days=1)
 
                     # Se a recorrência começa depois do fim do mês visualizado, pular
@@ -1108,14 +1110,14 @@ async def get_finance_summary(
                     # Verificar se já existe um lançamento para esta recorrência neste mês/ano
                     existing_entry = db.query(FinanceEntry).filter(
                         FinanceEntry.recurrence_id == rec.id,
-                        extract('month', FinanceEntry.date) == month,
+                        extract('month', FinanceEntry.date) == mes_geracao,
                         extract('year', FinanceEntry.date) == year
                     ).first()
 
                     if not existing_entry:
                         # Determinar o dia do lançamento (não pode passar do fim do mês)
                         day = min(rec.day_of_month, month_end.day)
-                        entry_date = date(year, month, day)
+                        entry_date = date(year, mes_geracao, day)
                         
                         entry = FinanceEntry(
                             family_id=fid,
