@@ -983,7 +983,7 @@ export default function MaintenanceOrders() {
                         <td className="px-6 py-4 whitespace-nowrap">
                           <div className="flex items-center gap-2">
                             <div className="text-sm font-medium text-gray-900">{getEquipmentName(order)}</div>
-                            {order.documents && (
+                            {(order.documents || order.has_documents) && (
                               <Paperclip className="h-4 w-4 text-blue-500" aria-label="Possui documentos anexados" />
                             )}
                           </div>

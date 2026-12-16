@@ -35,6 +35,18 @@ def _contagem_ordens_por_equipamento(db: Session, equipment_ids: list[int]) -> d
     return {equipment_id: quantidade for equipment_id, quantidade in linhas}
 
 
+def _ids_com_documentos(db: Session, model, ids: list[int]) -> set[int]:
+    """IDs que têm anexo, sem trazer o conteúdo (base64) do banco. "[]" conta como sem anexo."""
+    if not ids:
+        return set()
+    linhas = (
+        db.query(model.id)
+        .filter(model.id.in_(ids), func.coalesce(func.length(model.documents), 0) > 2)
+        .all()
+    )
+    return {linha[0] for linha in linhas}
+
+
 def sincronizar_status_equipamento(db: Session, equipment_id: int) -> None:
     """Ordem pendente ou em andamento deixa o equipamento em manutenção.
 
@@ -165,6 +177,7 @@ async def list_equipment(
 
     # Sem documentos: resposta enxuta. Com documentos: ORM + contagem de ordens.
     if not include_documents:
+        com_anexo = _ids_com_documentos(db, Equipment, [e.id for e in equipments])
         return [
             {
                 "id": e.id,
@@ -181,7 +194,7 @@ async def list_equipment(
                 "owner_id": e.owner_id,
                 "notes": e.notes,
                 "documents": None,
-                "has_documents": None,
+                "has_documents": e.id in com_anexo,
                 "orders_count": contagens.get(e.id, 0),
                 "created_at": e.created_at,
                 "updated_at": e.updated_at,
@@ -482,6 +495,7 @@ async def list_maintenance_orders(
     
     # Se não incluir documentos, retornar dicts com equipment_name (evita N+1 e "Desconhecido" no front)
     if not include_documents:
+        com_anexo = _ids_com_documentos(db, MaintenanceOrder, [o.id for o in orders])
         return [
             {
                 "id": o.id,
@@ -500,7 +514,7 @@ async def list_maintenance_orders(
                 "invoice_file": o.invoice_file,
                 "notes": o.notes,
                 "documents": None,
-                "has_documents": None,
+                "has_documents": o.id in com_anexo,
                 "created_by_id": o.created_by_id,
                 "created_at": o.created_at,
                 "updated_at": o.updated_at
