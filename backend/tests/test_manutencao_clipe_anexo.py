@@ -61,3 +61,15 @@ def test_lista_sem_anexos_informa_quem_tem_anexo(cliente, url):
     itens = {item["id"]: item for item in resposta.json()}
     assert {i: itens[i]["has_documents"] for i in (1, 2, 3)} == {1: True, 2: False, 3: False}
     assert all(item["documents"] is None for item in itens.values())
+
+
+def test_ordens_filtradas_por_status_sem_diferenciar_maiusculas(cliente):
+    db = cliente.app.dependency_overrides[get_db]()
+    db.get(MaintenanceOrder, 2).status = "pendente"
+    db.get(MaintenanceOrder, 3).status = "CONCLUIDA"
+    db.commit()
+
+    resposta = cliente.get("/orders", params={"include_documents": False, "status": "PENDENTE"})
+
+    assert resposta.status_code == 200, resposta.text
+    assert sorted(item["id"] for item in resposta.json()) == [1, 2]

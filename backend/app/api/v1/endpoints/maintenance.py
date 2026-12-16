@@ -483,7 +483,8 @@ async def list_maintenance_orders(
         query = query.filter(MaintenanceOrder.equipment_id == equipment_id)
     
     if status:
-        query = query.filter(MaintenanceOrder.status == status)
+        # Sem diferenciar maiúsculas: registros antigos podem estar em minúsculas
+        query = query.filter(func.upper(func.trim(MaintenanceOrder.status)) == status.strip().upper())
         
     if not include_documents:
         query = query.options(defer(MaintenanceOrder.documents))

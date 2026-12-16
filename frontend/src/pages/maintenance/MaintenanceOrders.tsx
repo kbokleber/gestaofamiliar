@@ -46,9 +46,12 @@ const STATUS_OPTIONS = [
 const EMPTY_ORDERS: MaintenanceOrder[] = []
 const EMPTY_EQUIPMENT_LIST: Equipment[] = []
 
-function statusDaUrl(valor: string | null) {
-  const normalizado = (valor || '').toUpperCase()
-  return STATUS_OPTIONS.some((opcao) => opcao.value === normalizado) ? normalizado : ''
+// A tela abre em Pendente para não carregar o histórico inteiro. Quem chega pelo
+// equipamento (?equipment_id=) quer o histórico dele, então vê todos os status.
+function statusInicial(params: URLSearchParams) {
+  const normalizado = (params.get('status') || '').toUpperCase()
+  if (STATUS_OPTIONS.some((opcao) => opcao.value === normalizado)) return normalizado
+  return normalizado === 'TODOS' || params.get('equipment_id') ? '' : 'PENDENTE'
 }
 
 export default function MaintenanceOrders() {
@@ -62,7 +65,7 @@ export default function MaintenanceOrders() {
     equipment_id: Number(searchParams.get('equipment_id')) || 0,
     start_date: '',
     end_date: '',
-    status: statusDaUrl(searchParams.get('status')),
+    status: statusInicial(searchParams),
   })
   const [formData, setFormData] = useState({
     equipment_id: 0,
@@ -86,7 +89,11 @@ export default function MaintenanceOrders() {
   const getPlaceholderOrders = (): MaintenanceOrder[] | undefined => {
     try {
       const cached = localStorage.getItem('maintenance-orders-cache')
-      return cached ? JSON.parse(cached) : undefined
+      if (!cached) return undefined
+      const doStatus = (JSON.parse(cached) as MaintenanceOrder[]).filter(
+        (o) => !filters.status || (o.status || '').toUpperCase().trim() === filters.status
+      )
+      return doStatus.length ? doStatus : undefined
     } catch {
       return undefined
     }
@@ -103,10 +110,12 @@ export default function MaintenanceOrders() {
 
   // Queries com defaults estáveis para evitar loop de re-render
   const { data: orders = EMPTY_ORDERS, isLoading: loading, error: ordersError } = useQuery<MaintenanceOrder[]>({
-    queryKey: ['maintenance-orders'],
+    queryKey: ['maintenance-orders', filters.status],
     queryFn: async () => {
       // Carregar sem documentos para ser mais rápido
-      const response = await api.get('/maintenance/orders', { params: { include_documents: false } })
+      const response = await api.get('/maintenance/orders', {
+        params: { include_documents: false, status: filters.status || undefined },
+      })
       // Salvar apenas dados essenciais no cache (sem campos grandes)
       try {
         const cacheData = response.data.map((o: MaintenanceOrder) => ({
@@ -147,10 +156,14 @@ export default function MaintenanceOrders() {
     return list
   })()
 
-  // Opções do filtro por equipamento: derivadas das ordens (sempre preenchidas, não dependem da API de equipamentos)
+  // Opções do filtro por equipamento: lista de equipamentos mais os que aparecem nas ordens carregadas
+  // (as ordens vêm filtradas por status, então sozinhas não cobrem todos os equipamentos)
   const filterEquipmentOptions: Equipment[] = (() => {
     const seen = new Set<number>()
-    const list: Equipment[] = []
+    const list: Equipment[] = equipment.map((e) => {
+      seen.add(Number(e.id))
+      return { id: Number(e.id), name: e.name || `Equipamento #${e.id}` }
+    })
     for (const order of orders) {
       const id = Number(order.equipment_id)
       if (id && !seen.has(id)) {
@@ -169,7 +182,7 @@ export default function MaintenanceOrders() {
   useEffect(() => {
     setFilters((atual) => ({
       ...atual,
-      status: statusDaUrl(searchParams.get('status')),
+      status: statusInicial(searchParams),
       equipment_id: Number(searchParams.get('equipment_id')) || 0,
     }))
   }, [searchParams])
