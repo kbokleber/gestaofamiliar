@@ -11,6 +11,7 @@ import { useAuthStore } from './stores/authStore'
 import { canSeeMenu } from './lib/menus'
 import { avisarSessaoAoApp, dentroDoApp } from './lib/appNativo'
 import { capturarErro, iniciarMonitoramento } from './lib/monitoramento'
+import { tentarDeNovo } from './lib/tentarDeNovo'
 import './index.css'
 import { registerSW } from 'virtual:pwa-register'
 
@@ -78,7 +79,7 @@ async function prepareKeycloakSession() {
     window.history.replaceState({}, '', '/')
   }
   try {
-    const user = await authService.getMe()
+    const user = await tentarDeNovo(() => authService.getMe())
     useAuthStore.getState().setAuth(user, client.token)
     if (user.is_child && canSeeMenu(user, 'estudos')) {
       const path = window.location.pathname
@@ -154,6 +155,22 @@ function devolverLoginAoApp() {
   window.location.replace(destino)
 }
 
+/** Aviso com botão: recarregar refaz o login (a sessão no Keycloak continua valendo). */
+function mostrarFalhaNoLogin(root: HTMLElement) {
+  const caixa = document.createElement('div')
+  caixa.style.cssText = 'font-family:system-ui,sans-serif;max-width:360px;margin:20vh auto;padding:24px;text-align:center'
+  const aviso = document.createElement('p')
+  aviso.textContent = 'Não foi possível iniciar o login. Confira a internet e tente novamente.'
+  aviso.style.cssText = 'font-size:18px;font-weight:600;color:#111827'
+  const botao = document.createElement('button')
+  botao.type = 'button'
+  botao.textContent = 'Tentar novamente'
+  botao.style.cssText = 'margin-top:16px;padding:14px 24px;border:0;border-radius:12px;background:#7c3aed;color:#fff;font-weight:600;cursor:pointer'
+  botao.addEventListener('click', () => window.location.reload())
+  caixa.append(aviso, botao)
+  root.replaceChildren(caixa)
+}
+
 const noRetornoForaDoApp = window.location.pathname === CAMINHO_RETORNO_APP && !dentroDoApp()
 
 // Com o Keycloak em login-required, o redirecionamento acontece antes do React Router;
@@ -169,7 +186,7 @@ iniciar
     capturarErro(error)
     const root = document.getElementById('root')
     if (root) {
-      root.textContent = 'Não foi possível iniciar o login.'
+      mostrarFalhaNoLogin(root)
     }
   })
 
