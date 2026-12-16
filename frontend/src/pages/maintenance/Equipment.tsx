@@ -22,6 +22,7 @@ interface Equipment {
   status: string
   notes: string
   documents: string | null
+  has_documents?: boolean
   orders_count?: number
   created_at: string
   updated_at: string
@@ -594,7 +595,7 @@ export default function Equipment() {
                   <div className="flex-1">
                     <div className="flex items-center gap-2">
                       <h3 className="text-lg font-semibold text-gray-900">{item.name}</h3>
-                      {item.documents && (
+                      {(item.documents || item.has_documents) && (
                         <Paperclip className="h-4 w-4 text-blue-500" aria-label="Possui documentos anexados" />
                       )}
                     </div>
@@ -698,7 +699,7 @@ export default function Equipment() {
                             <div className="text-xs text-gray-500">SN: {item.serial_number}</div>
                           )}
                         </div>
-                        {item.documents && (
+                        {(item.documents || item.has_documents) && (
                           <Paperclip className="h-4 w-4 text-blue-500" aria-label="Possui documentos anexados" />
                         )}
                       </div>
